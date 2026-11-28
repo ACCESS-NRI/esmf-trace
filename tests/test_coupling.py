@@ -198,6 +198,36 @@ def test_summary_means_every_timing_column():
     assert summary.loc["OCN", "ice_active_mean_s"] == pytest.approx(ICE_S)
 
 
+def _with_rof(df, duration_s=0.2):
+    """df plus a [ROF] run on the MED PET alongside every [ICE] run."""
+    ice = df[df["model_component"] == f"{RUN}/[ICE] RunPhase1"]
+    rof = ice.assign(
+        model_component=f"{RUN}/[ROF] RunPhase1", end=ice["start"] + round(duration_s * NS), duration_s=duration_s
+    )
+    return pd.concat([df, rof], ignore_index=True)
+
+
+def test_med_pet_component_outside_every_step_gets_zeros():
+    # a [ROF] run before the first complete step still gives rof_active_s, as zeros, not a missing column
+    df = _timeseries({"OCN": OCN_WORK, "WAV": [0.5] * 5})
+    df = pd.concat([df, pd.DataFrame([_event(f"{RUN}/[ROF] RunPhase1", 0, -2.0, -1.9)])], ignore_index=True)
+
+    steps = coupling_steps(df)
+    assert steps["rof_active_s"].tolist() == [0.0] * len(steps)
+
+
+def test_med_pet_component_in_one_output_only(tmp_path):
+    # 0.2 s of ROF per step in output000 and none in output001: 0.1 s per step on average, not 0.2 s
+    for index, df in ((0, _with_rof(_timeseries({"OCN": OCN_WORK}))), (1, _timeseries({"OCN": OCN_WORK}))):
+        out = tmp_path / "postprocessing_case" / f"output{index:03d}"
+        out.mkdir(parents=True)
+        (out / "case_timeseries.json").write_text(json.dumps(df.to_dict("records")))
+
+    steps = coupling_steps_for_case(tmp_path, "postprocessing_case")
+    assert not steps["rof_active_s"].isna().any()
+    assert coupling_summary(steps).loc["OCN", "rof_active_mean_s"] == pytest.approx(0.1)
+
+
 def test_summary_of_no_steps():
     # two coupling calls make one step, which end_index=-1 drops
     steps = coupling_steps(_timeseries({"OCN": [1.0, 1.0]}), end_index=-1)

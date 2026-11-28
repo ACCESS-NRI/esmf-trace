@@ -132,17 +132,30 @@ def _component_steps(events: pd.DataFrame, comp: str, comp_pets: list[int], med_
     # window [MED-TO-X end, next MED-TO-X end) on that PET holds it.
     direct = events[events["pet"].isin(med_pets) & events["tag"].notna()]
     direct = direct[~direct["tag"].str.contains("-TO-", regex=False)]
+    # every component on the MED PETs gets a column, zero in steps where it did not run
+    tags = sorted(direct["tag"].unique())
     column = {pet: i for i, pet in enumerate(med_pets)}
     step = direct.groupby("pet")["start"].transform(
         lambda s: np.searchsorted(med_window_start[:, column[s.name]], s.to_numpy("int64"), side="right") - 1
     )
     direct = direct.assign(coupling_step=step)[(step >= 0) & (step < n)]
-    active = (
-        direct.groupby(["coupling_step", "tag", "pet"])["duration_s"].sum().groupby(["coupling_step", "tag"]).max()
-    ).unstack("tag")
-    active = active.reindex(range(n)).fillna(0.0)
+    per_pet = direct.groupby(["coupling_step", "tag", "pet"], as_index=False)["duration_s"].sum()
+    active = per_pet.pivot_table(index="coupling_step", columns="tag", values="duration_s", aggfunc="max")
+    active = active.reindex(index=range(n), columns=tags).fillna(0.0)
     active.columns = [f"{tag.lower()}_active_s" for tag in active.columns]
     return steps.join(active, on="coupling_step")
+
+
+def _stack(parts: list[pd.DataFrame]) -> pd.DataFrame:
+    """
+    Concatenate coupling_steps() frames. A component on the MED PETs that is
+    missing from some of them did no work there, so its <tag>_active_s is 0
+    rather than NaN.
+    """
+    steps = pd.concat(parts, ignore_index=True)
+    tag_columns = [c for c in steps.columns if c.endswith("_active_s") and c != "active_s"]
+    steps[tag_columns] = steps[tag_columns].fillna(0.0)
+    return steps
 
 
 def coupling_steps(
@@ -204,7 +217,7 @@ def coupling_steps(
         comp_pets = _select_pets(pets.get(comp), concurrent[comp], comp)
         steps = _component_steps(events, comp, comp_pets, med_pets)
         parts.append(steps.iloc[slice(start_index, end_index)])
-    return pd.concat(parts, ignore_index=True)
+    return _stack(parts)
 
 
 def coupling_steps_for_case(
@@ -227,7 +240,9 @@ def coupling_steps_for_case(
         ts = _load_timeseries_json(path)
         steps = coupling_steps(ts, **kwargs)
         parts.append(steps.assign(case_name=case_name, output_name=ts["__output_name"].iloc[0]))
-    return pd.concat(parts, ignore_index=True)
+    steps = _stack(parts)
+    labels = ["case_name", "output_name"]
+    return steps[[c for c in steps.columns if c not in labels] + labels]
 
 
 def coupling_summary(
