@@ -1,3 +1,4 @@
+import numbers
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Literal, overload
@@ -361,17 +362,18 @@ def _norm_pets(v: int | str | list[int] | tuple[int, ...] | set[int] | None) -> 
     """
     Normalise a pets value to a sorted list of unique ints, or None (all pets).
 
-    Accepts a single int, a list/tuple/set of ints, or a range string like
-    "0,3-5" (delegated to extract_pets). e.g. 3 -> [3]; [3, 1, 1] -> [1, 3];
+    Accepts a single integer (numpy integers included), a range string like
+    "0,3-5" (delegated to extract_pets), or any other collection of integers
+    (list, tuple, set, numpy array). e.g. 3 -> [3]; [3, 1, 1] -> [1, 3];
     "0,3-5" -> [0, 3, 4, 5].
     """
     if v is None:
         return None
-    if isinstance(v, int):
-        return [v]
-    if isinstance(v, (list, tuple, set)):
-        return sorted({int(pet) for pet in v})
-    return extract_pets(v)
+    if isinstance(v, numbers.Integral):
+        return [int(v)]
+    if isinstance(v, str):
+        return extract_pets(v)
+    return sorted({int(pet) for pet in v})
 
 
 def parse_post_summary_config(
