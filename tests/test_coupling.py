@@ -30,30 +30,36 @@ def _event(path, pet, start_s, end_s, depth=3):
     }
 
 
-def _timeseries(work, speed=None, n_med=1):
+def _timeseries(work, speed=None, n_med=1, med_speed=None, ice=None):
     """
     Simulate MED PETs 0..n_med-1 and, after them, the PETs of each concurrent
     component in `work` ({tag: per-step work}); speed[tag] gives one work
     multiplier per PET of that component (default one PET at 1.0).
 
     Per step the MED side sends to every component in turn, runs ICE for
-    ICE_S, collects every component in turn, then spends SERIAL_S. Each
-    component waits in MED-TO-X until its data is sent.
+    ICE_S (or ice[step]), collects every component in turn, then spends
+    SERIAL_S. Each component waits in MED-TO-X until its data is sent.
+    med_speed gives one multiplier per MED PET for its ICE and serial work
+    (default 1.0 each). The connectors are collective, so a faster MED PET
+    reaches the next one early and waits there.
     """
     speed = speed or {}
+    med_speed = med_speed or (1.0,) * n_med
     rows = [_event("[ESMF]/[ensemble] Init 1/[ESM0001] IPDv02p5/[OCN-TO-MED] RunPhase1", 0, -5.0, -4.0)]
     pets, next_pet = {}, n_med
     for comp in work:
         pets[comp] = list(range(next_pet, next_pet + len(speed.get(comp, (1.0,)))))
         next_pet += len(pets[comp])
     comp_t = {pet: 0.0 for comp in work for pet in pets[comp]}
-    med_t = 0.0
+    ready = dict.fromkeys(range(n_med), 0.0)  # when each MED PET reaches the next MED-TO-X
 
     for i in range(len(next(iter(work.values())))):
-        t, sent, finish = med_t, {}, {}
-        for comp in work:
+        t, sent, finish = max(ready.values()), {}, {}
+        for k, comp in enumerate(work):
             for pet in range(n_med):
-                rows.append(_event(f"{RUN}/[MED-TO-{comp}] RunPhase1", pet, t, t + TRANSFER_S))
+                rows.append(
+                    _event(f"{RUN}/[MED-TO-{comp}] RunPhase1", pet, ready[pet] if k == 0 else t, t + TRANSFER_S)
+                )
             t += TRANSFER_S
             sent[comp] = t
         for comp, comp_work in work.items():
@@ -64,18 +70,20 @@ def _timeseries(work, speed=None, n_med=1):
                 rows.append(_event(f"{RUN}/[{comp}] RunPhase1", pet, start, comp_t[pet]))
                 rows.append(_event(f"{RUN}/[{comp}-TO-MED] RunPhase1", pet, comp_t[pet], comp_t[pet]))
             finish[comp] = max(comp_t[pet] for pet in pets[comp])
+        ice_s = ICE_S if ice is None else ice[i]
+        done = {pet: t + ice_s * med_speed[pet] for pet in range(n_med)}
         for pet in range(n_med):
-            rows.append(_event(f"{RUN}/[ICE] RunPhase1", pet, t, t + ICE_S))
-            rows.append(_event(f"{RUN}/[ICE] RunPhase1/cice_run_total", pet, t, t + ICE_S, depth=4))
-        t += ICE_S
-        for comp in work:
+            rows.append(_event(f"{RUN}/[ICE] RunPhase1", pet, t, done[pet]))
+            rows.append(_event(f"{RUN}/[ICE] RunPhase1/cice_run_total", pet, t, done[pet], depth=4))
+        t = max(done.values())
+        for k, comp in enumerate(work):
             end = max(t, finish[comp])
             for pet in range(n_med):
-                rows.append(_event(f"{RUN}/[{comp}-TO-MED] RunPhase1", pet, t, end))
+                rows.append(_event(f"{RUN}/[{comp}-TO-MED] RunPhase1", pet, done[pet] if k == 0 else t, end))
             t = end
         for pet in range(n_med):
-            rows.append(_event(f"{RUN}/[MED] med_phases_restart_write", pet, t, t + SERIAL_S))
-        med_t = t + SERIAL_S
+            ready[pet] = t + SERIAL_S * med_speed[pet]
+            rows.append(_event(f"{RUN}/[MED] med_phases_restart_write", pet, t, ready[pet]))
     return pd.DataFrame(rows)
 
 
@@ -146,6 +154,35 @@ def test_several_pets_report_the_slowest():
         _timeseries({"OCN": OCN_WORK}, speed={"OCN": (1.0, 0.8)}, n_med=2), pets={"OCN": "2-3:2", "MED": [1]}
     )
     pd.testing.assert_frame_equal(slow_only[shared], single[shared])
+
+
+def test_several_med_pets_report_the_slowest():
+    # MED PET 1 does its ICE and serial work at full length, PET 0 at half: every MED-side column is PET 1's
+    single = coupling_steps(_timeseries({"OCN": OCN_WORK}))
+    several = coupling_steps(_timeseries({"OCN": OCN_WORK}, n_med=2, med_speed=(0.5, 1.0)))
+    pd.testing.assert_frame_equal(several, single)
+
+    fast_only = coupling_steps(_timeseries({"OCN": OCN_WORK}, n_med=2, med_speed=(0.5, 1.0)), pets={"MED": 0})
+    assert (fast_only["med_wait_s"] > single["med_wait_s"]).all()
+    assert (fast_only["ice_active_s"] < single["ice_active_s"]).all()
+
+
+def test_clocks_of_different_pets_are_never_compared():
+    # offsetting whole PETs' clocks, as on different nodes, changes nothing
+    df = _timeseries({"OCN": OCN_WORK}, n_med=2, med_speed=(0.5, 1.0))
+    shifted = df.copy()
+    for pet, offset_s in ((1, 1000.0), (2, -777.0)):
+        on_pet = shifted["pet"] == pet
+        shifted.loc[on_pet, ["start", "end"]] += round(offset_s * NS)
+
+    pd.testing.assert_frame_equal(coupling_steps(shifted), coupling_steps(df))
+
+
+def test_med_pet_work_is_assigned_to_its_own_step():
+    # ICE starts the moment MED-TO-OCN ends, at the very start of its step's window
+    ice = [2.0, 1.0, 3.0, 1.5, 2.5]
+    steps = coupling_steps(_timeseries({"OCN": OCN_WORK}, ice=ice))
+    assert steps["ice_active_s"].tolist() == pytest.approx(ice[:4])
 
 
 def test_walltime_adds_up_to_the_elapsed_time():
