@@ -14,6 +14,10 @@ MED PET:  [MED-TO-X] -> work on the MED PETs -> [X-TO-MED] -> work up to the nex
 Components that share the MED PETs (ATM, ICE and ROF in ACCESS-OM3) run in sequence with the mediator, so their time
 counts as MED-side work.
 
+Other layouts mix the two sides of a step, so `coupling_steps` raises `ValueError` for them rather than return
+misleading numbers: a component on some MED PETs and some others, two concurrent components sharing PETs, a component
+without both connectors, and a run sequence that receives from X before sending to it.
+
 ## Columns
 
 | Column | Meaning |

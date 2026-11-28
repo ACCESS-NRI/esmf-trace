@@ -115,6 +115,11 @@ def _component_steps(events: pd.DataFrame, comp: str, comp_pets: list[int], med_
     walltime = np.diff(run["start"].astype("int64"), axis=0).mean(axis=1) / seconds_to_nanoseconds
     med_concurrent = (from_comp_at_med["start"][:n] - med_window_start[:n]) / seconds_to_nanoseconds
     med_serial = (to_comp_at_med["start"][1:] - from_comp_at_med["end"][:n]) / seconds_to_nanoseconds
+    if (med_concurrent < 0).any() or (med_serial < 0).any():
+        raise ValueError(
+            f"[{from_comp}] does not follow [{to_comp}] within each step on the MED PETs; "
+            f"coupling_steps needs a run sequence that sends to {comp} before receiving from it"
+        )
     steps = pd.DataFrame(
         {
             "component": comp,
@@ -170,8 +175,11 @@ def coupling_steps(
     mediator, from a *_timeseries.json frame.
 
     components: tag(s) of the concurrent components to analyse, e.g. "OCN" or
-        ["OCN", "WAV"]. None takes every component that runs on PETs where
-        MED does not.
+        ["OCN", "WAV"]. None takes every component that can be analysed: on
+        PETs apart from MED's, with [MED-TO-X] and [X-TO-MED] connectors and
+        no PET shared with another such component. Any other component is
+        left out of None and raises ValueError if named, and so does a run
+        sequence that receives from X before sending to it.
     pets: PETs to use per tag, including "MED", as an int, a list or a range
         string such as "24-311:48"; a tag left out uses every qualifying PET
         in the frame. With several PETs on a side, each step keeps the slowest
@@ -195,21 +203,36 @@ def coupling_steps(
     pets_by_tag = {tag: {int(p) for p in group["pet"].unique()} for tag, group in events.groupby("tag")}
     all_med_pets = pets_by_tag.get("MED", set())
     med_pets = _select_pets(pets.get("MED"), all_med_pets, "MED")
-    concurrent = {
-        tag: tag_pets - all_med_pets
-        for tag, tag_pets in pets_by_tag.items()
-        if tag != "MED" and "-TO-" not in tag and tag_pets - all_med_pets
-    }
+    # A component can be analysed when it runs only on PETs apart from MED's, has both connectors and shares no
+    # PET with another such component. Any other layout mixes the two sides of a step, so it is refused.
+    concurrent, refused = {}, {}
+    for tag, tag_pets in pets_by_tag.items():
+        if tag == "MED" or "-TO-" in tag or not tag_pets - all_med_pets:
+            continue
+        if tag_pets & all_med_pets:
+            refused[tag] = f"it runs on MED PETs {sorted(tag_pets & all_med_pets)} as well as on others"
+        elif not {f"MED-TO-{tag}", f"{tag}-TO-MED"} <= pets_by_tag.keys():
+            refused[tag] = f"it has no [MED-TO-{tag}] and [{tag}-TO-MED] run-phase connectors"
+        else:
+            concurrent[tag] = tag_pets
+    for tag, tag_pets in list(concurrent.items()):
+        others = sorted(other for other, other_pets in concurrent.items() if other != tag and other_pets & tag_pets)
+        if others:
+            refused[tag] = f"it shares PETs with {others}"
+    concurrent = {tag: tag_pets for tag, tag_pets in concurrent.items() if tag not in refused}
 
     if components is None:
         components = sorted(concurrent)
     elif isinstance(components, str):
         components = [components]
     if not components:
-        raise ValueError("No component runs on PETs apart from MED")
+        left_out = f"; left out: {refused}" if refused else ""
+        raise ValueError(f"No component runs on PETs apart from MED{left_out}")
 
     parts = []
     for comp in components:
+        if comp in refused:
+            raise ValueError(f"[{comp}] cannot be analysed: {refused[comp]}")
         if comp not in concurrent:
             raise ValueError(
                 f"[{comp}] has no run-phase PETs apart from MED; concurrent components: {sorted(concurrent)}"

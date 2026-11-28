@@ -228,6 +228,50 @@ def test_med_pet_component_in_one_output_only(tmp_path):
     assert coupling_summary(steps).loc["OCN", "rof_active_mean_s"] == pytest.approx(0.1)
 
 
+def test_component_sharing_some_med_pets_is_refused():
+    # OCN on the MED PET 0 as well as PET 1: part of its work runs in sequence with MED, so it is not concurrent
+    df = _timeseries({"OCN": OCN_WORK})
+    ocn = df[(df["pet"] == 1) & (df["model_component"] == f"{RUN}/[OCN] RunPhase1")]
+    df = pd.concat([df, ocn.assign(pet=0)], ignore_index=True)
+
+    with pytest.raises(ValueError, match=r"\[OCN\] cannot be analysed: it runs on MED PETs \[0\]"):
+        coupling_steps(df, components="OCN")
+    with pytest.raises(ValueError, match="No component runs on PETs apart from MED; left out"):
+        coupling_steps(df)
+
+
+def test_concurrent_components_sharing_pets_are_refused():
+    # OCN and WAV on the same PET run in sequence with each other, so neither one's idle time is its own
+    df = _timeseries({"OCN": OCN_WORK, "WAV": [0.5] * 5})
+    df["pet"] = df["pet"].replace({2: 1})
+
+    with pytest.raises(ValueError, match=r"\[OCN\] cannot be analysed: it shares PETs with \['WAV'\]"):
+        coupling_steps(df, components="OCN")
+
+
+def test_component_without_connectors_is_left_out():
+    # a data component on its own PET with no [MED-TO-ROF] is not coupled step by step, so None skips it
+    df = _timeseries({"OCN": OCN_WORK})
+    rof = pd.DataFrame([_event(f"{RUN}/[ROF] RunPhase1", 5, float(i), i + 0.1) for i in range(5)])
+    df = pd.concat([df, rof], ignore_index=True)
+
+    assert coupling_steps(df)["component"].unique().tolist() == ["OCN"]
+    with pytest.raises(ValueError, match=r"\[ROF\] cannot be analysed: it has no \[MED-TO-ROF\]"):
+        coupling_steps(df, components="ROF")
+
+
+def test_receiving_before_sending_is_refused():
+    # swap the two connectors on the MED PET: X's data would come back before it was sent
+    df = _timeseries({"OCN": OCN_WORK})
+    on_med = df["pet"] == 0
+    to_ocn, from_ocn = f"{RUN}/[MED-TO-OCN] RunPhase1", f"{RUN}/[OCN-TO-MED] RunPhase1"
+    swap = {to_ocn: from_ocn, from_ocn: to_ocn}
+    df.loc[on_med, "model_component"] = df.loc[on_med, "model_component"].replace(swap)
+
+    with pytest.raises(ValueError, match="does not follow"):
+        coupling_steps(df)
+
+
 def test_summary_of_no_steps():
     # two coupling calls make one step, which end_index=-1 drops
     steps = coupling_steps(_timeseries({"OCN": [1.0, 1.0]}), end_index=-1)
