@@ -187,8 +187,11 @@ def coupling_steps(
         other), and the largest active/concurrent/serial time. walltime_s is
         the mean over the component's PETs instead: they start each step
         together, so the mean adds up to the elapsed time.
-    start_index, end_index: iloc slice of each component's steps, e.g. 2 and
-        -1 to drop two warm-up steps and the final output boundary.
+    start_index, end_index: iloc slice of each component's steps, e.g.
+        start_index=2 to drop two warm-up steps. The last call of X, which
+        holds the end-of-run restart and history writes, is never a step:
+        no following call closes it, so end_index=-1 would drop an
+        ordinary step.
 
     Columns: component, coupling_step, walltime_s, active_s (the component's
     RunPhase duration), wait_s, med_concurrent_s, med_wait_s, med_serial_s
@@ -294,7 +297,9 @@ def coupling_summary(
     seconds_per_sim_day: when coupling_timestep_seconds is given - one value,
         or a {component: seconds} dict when components couple at different
         intervals. core_hours_per_sim_year additionally needs ncpus (the whole
-        job's allocation, which the trace cannot tell).
+        job's allocation, which the trace cannot tell). Both are the cost of
+        stepping alone: initialisation, the last call (end-of-run restart and
+        history writes) and finalisation are not steps, so a job costs more.
     """
     timing = [column for column in steps.columns if column.endswith("_s")]
     columns = [

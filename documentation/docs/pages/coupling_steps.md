@@ -63,7 +63,6 @@ steps = coupling_steps_for_case(
     "postprocessing_case_a",
     components="OCN",
     start_index=2,     # drop two warm-up steps
-    end_index=-1,      # and the final output boundary
 )
 summary = coupling_summary(steps, coupling_timestep_seconds=3600, ncpus=288)
 ```
@@ -79,3 +78,8 @@ apart from MED. `pets={"MED": 0, "OCN": "24-311:48"}` chooses PETs per component
 - `idle_on_med_steps` / `idle_on_component_steps`: the number of steps in which that happened.
 - `seconds_per_sim_day` (needs `coupling_timestep_seconds`) and `core_hours_per_sim_year` (also needs `ncpus`, the
   whole job's allocation).
+
+These costs cover stepping only. Initialisation, the last call of each run and finalisation are not coupling steps: the
+last call holds the end-of-run restart and history writes and has no following call to close it, so it is left out
+without any `end_index`. A job therefore costs more than `core_hours_per_sim_year` suggests, by an amount that matters
+most for short runs.
