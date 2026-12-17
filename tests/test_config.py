@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from access.esmf_trace.config import (
@@ -48,6 +49,11 @@ class TestNormPets:
 
     def test_string_delegates_to_extract_pets(self):
         assert _norm_pets("0,3-5") == [0, 3, 4, 5]
+
+    def test_numpy_integers(self):
+        # a PET taken from a DataFrame's pet column is a numpy integer
+        assert _norm_pets(np.int64(3)) == [3]
+        assert _norm_pets(np.array([3, 1, 1])) == [1, 3]
 
 
 class TestParsePostSummaryConfigValidation:
