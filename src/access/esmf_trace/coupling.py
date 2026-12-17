@@ -219,7 +219,11 @@ def coupling_steps(
         else:
             concurrent[tag] = tag_pets
     for tag, tag_pets in list(concurrent.items()):
-        others = sorted(other for other, other_pets in concurrent.items() if other != tag and other_pets & tag_pets)
+        others = sorted(
+            other
+            for other, other_pets in pets_by_tag.items()
+            if other != tag and "-TO-" not in other and other_pets & tag_pets
+        )
         if others:
             refused[tag] = f"it shares PETs with {others}"
     concurrent = {tag: tag_pets for tag, tag_pets in concurrent.items() if tag not in refused}
