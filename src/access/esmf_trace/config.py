@@ -3,6 +3,8 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Literal, overload
 
+from ruamel.yaml.scalarbool import ScalarBoolean
+
 from .common_vars import config_kind
 from .tmp_yaml_parser import read_yaml
 from .utils import extract_index_list_from_str, extract_pets
@@ -360,7 +362,9 @@ def _norm_path_or_none(v: str | Path | None) -> Path | None:
 
 def _indices(value, key: str) -> list[int] | None:
     """Parse a YAML selector without treating zero or an invalid type as 'all'."""
-    if value is None or (isinstance(value, str) and not value.strip()):
+    # Blank PET ranges mean all PETs. For outputs, only omission or null
+    # selects all, so a malformed selector cannot silently broaden a summary.
+    if value is None or (key == "pets" and isinstance(value, str) and not value.strip()):
         return None
     try:
         if isinstance(value, str):
@@ -372,7 +376,8 @@ def _indices(value, key: str) -> list[int] | None:
                 raise ValueError
             indices = []
             for item in items:
-                if isinstance(item, bool) or not isinstance(item, (numbers.Integral, str)):
+                # ruamel.yaml represents anchored booleans as an int subclass.
+                if isinstance(item, (bool, ScalarBoolean)) or not isinstance(item, (numbers.Integral, str)):
                     raise ValueError
                 indices.append(int(item))
         if not indices or min(indices) < 0:

@@ -25,7 +25,7 @@ def test_summary_selects_only_requested_outputs(tmp_path, selector, expected):
 
 
 @pytest.mark.parametrize("key", ["output_index", "pets"])
-@pytest.mark.parametrize("value", [False, 1.5, [True], [0.5], {}, -1, "3-1", []])
+@pytest.mark.parametrize("value", [False, 1.5, [True], [0.5], {}, -1, "3-1", "0,3-1", "0,3--1", "3-1,0", []])
 def test_invalid_selections_never_mean_all(key, value):
     defaults = {"post_base_path": "post"}
     with pytest.raises(ConfigError, match=key):
@@ -35,6 +35,43 @@ def test_invalid_selections_never_mean_all(key, value):
         parse_run_config(
             {"default_settings": defaults, "runs": [{"exact_path": "archive", "base_prefix": "x", key: value}]}
         )
+
+
+@pytest.mark.parametrize("selector", ["", "   "])
+def test_blank_output_is_not_an_all_outputs_request(selector):
+    defaults = {"post_base_path": "post"}
+    with pytest.raises(ConfigError, match="output_index"):
+        parse_post_summary_config({"default_settings": defaults, "runs": [{"name": "x", "output_index": selector}]})
+    defaults.update(coupling_timestep_seconds=900, simulation_calendar="gregorian")
+    with pytest.raises(ConfigError, match="output_index"):
+        parse_run_config(
+            {
+                "default_settings": defaults,
+                "runs": [{"exact_path": "archive", "base_prefix": "x", "output_index": selector}],
+            }
+        )
+
+
+@pytest.mark.parametrize("selector", ["0,4-2:2", "0,1-3:", "0,1-3:0"])
+def test_invalid_pet_range_cannot_disappear(selector):
+    with pytest.raises(ConfigError, match="pets"):
+        parse_post_summary_config(
+            {"default_settings": {"post_base_path": "post", "pets": selector}, "runs": [{"name": "x"}]}
+        )
+
+
+@pytest.mark.parametrize("key", ["pets", "output_index"])
+@pytest.mark.parametrize("value", ["&flag false", "[0, &flag true]"])
+def test_yaml_anchored_bool_is_not_an_index(tmp_path, key, value):
+    cfg = tmp_path / "summary.yaml"
+    cfg.write_text(f"""default_settings:
+  post_base_path: {tmp_path}
+runs:
+  - name: x
+    {key}: {value}
+""")
+    with pytest.raises(ConfigError, match=key):
+        post_summary_from_config(cfg)
 
 
 def test_empty_legacy_timeseries_reports_source(tmp_path):
