@@ -115,9 +115,9 @@ in each new session.
    to `PYPI_TOKEN`, `ANACONDA_TOKEN` and `ANACONDA_USERNAME`.
 3. When authorised, create and push a signed numeric `MAJOR.MINOR.PATCH`
    tag on that commit, for example `0.1.0`. Pushing it starts publication.
-4. CI checks the built and installed versions against the tag. The shared
-   ACCESS-NRI workflow publishes to Conda and PyPI and creates a GitHub
-   Release with the distributions and recipe.
+4. Once CI passes, the shared ACCESS-NRI workflow checks the tag,
+   publishes to Conda and PyPI and creates a GitHub Release with the
+   distributions and recipe.
 5. Check both registries and the release assets. Test installation in a
    clean environment and confirm the version with
    `python -c "import access.esmf_trace as t; print(t.__version__)"`.
