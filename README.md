@@ -33,7 +33,7 @@ timing data for every ESMF component invoked during a coupled model run is recor
 
 ## Installation
 
-Use Python 3.10 or newer. To read CTF streams you also need the external
+Use Python 3.11 or newer. To read CTF streams you also need the external
 [Babeltrace 2](https://github.com/efficios/babeltrace) Python bindings (`bt2`).
 You can summarise existing timeseries without them.
 

@@ -1,7 +1,7 @@
 [project]
 name = "esmf-trace"
 dynamic = ["version"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 description = "Analyse and visualise ESMF CTF trace outputs"
 authors = [
   { name = "Minghang Li", email = "Minghang.Li1@anu.edu.au" }
