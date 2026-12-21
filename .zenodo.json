@@ -3,10 +3,13 @@
         {
             "name": "Li, Minghang",
             "affiliation": "ACCESS-NRI"
-        },
+        }
+    ],
+    "contributors": [
         {
             "name": "Marchegiani, Davide",
-            "affiliation": "ACCESS-NRI"
+            "affiliation": "ACCESS-NRI",
+            "type": "Other"
         }
     ],
     "license": "Apache-2.0",

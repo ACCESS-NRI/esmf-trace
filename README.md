@@ -124,3 +124,9 @@ run `python -m pip install -r requirements-access.txt` separately.
    `python -c "import access.esmf_trace as t; print(t.__version__)"`.
    If a step failed, check which packages were already published before
    retrying. Leave published tags in place.
+
+## Acknowledgements
+
+Thanks to Davide Marchegiani ([@atteggiani](https://github.com/atteggiani))
+for setting up the documentation infrastructure and contributing to the
+CI/CD workflows for testing and publishing esmf-trace.
