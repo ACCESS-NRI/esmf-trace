@@ -3,12 +3,10 @@ on:
     push:
         branches: [ "main" ]
         paths-ignore:
-          - ".github/**"
           - "documentation/**"
     pull_request:
         branches: [ "main" ]
         paths-ignore:
-          - ".github/**"
           - "documentation/**"
     workflow_dispatch:
     workflow_call:
@@ -28,14 +26,18 @@ jobs:
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
 
   pytest:
-    name: Run tests
+    # Keep the existing check name for Python 3.12.
+    name: ${{ matrix.python == '3.12' && 'Run tests' || format('Run tests on Python {0}', matrix.python) }}
+    strategy:
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ env.PY_VERSION_BUILD }}
+          python-version: ${{ matrix.python }}
           cache: 'pip' # caching pip dependencies
 
       - run: python3 -m pip install -e ".[test]"
@@ -47,11 +49,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PY_VERSION_BUILD }}
           cache: 'pip' # caching pip dependencies
 
-      - run: |
-          python3 -m pip install --upgrade build && python3 -m build
+      - name: Build and verify the release version
+        run: |
+          # On branches and PRs, rehearse a release in this disposable checkout.
+          # Only a real tag push can reach the publishing workflow.
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            expected="$GITHUB_REF_NAME"
+          else
+            expected=98.76.54
+            git tag "$expected"
+          fi
+          python -m pip install --upgrade build twine
+          python -m build
+          python -m twine check --strict dist/*
+          python -m pip install dist/*.whl
+          python -m pip check
+          python .github/check_release.py "$expected"
+          esmf-trace --help

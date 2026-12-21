@@ -1,6 +1,7 @@
 [project]
 name = "esmf-trace"
 dynamic = ["version"]
+requires-python = ">=3.10"
 description = "Analyse and visualise ESMF CTF trace outputs"
 authors = [
   { name = "Minghang Li", email = "Minghang.Li1@anu.edu.au" }
@@ -16,6 +17,7 @@ classifiers = [
 ]
 
 dependencies = [
+  "numpy",
   "psutil",
   "pandas",
   "plotly",
@@ -24,8 +26,12 @@ dependencies = [
 ]
 
 [build-system]
-requires = ["setuptools>=80", "setuptools_scm[toml]>=8", "wheel"]
+requires = ["setuptools>=80", "setuptools-scm>=8", "wheel"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools_scm]
+version_scheme = "no-guess-dev"
+local_scheme = "node-and-date"
 
 [tool.setuptools.packages.find]
 where = ["src"]
