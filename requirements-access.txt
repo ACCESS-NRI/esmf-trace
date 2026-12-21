@@ -1,7 +1,0 @@
-# Optional ACCESS workspace tools for profiling notebooks on Gadi.
-# Install separately with python -m pip install -r requirements-access.txt.
-# Let pip resolve compatible published versions together.
-experiment-generator
-experiment-runner
-access-profiling
-access-config-utils

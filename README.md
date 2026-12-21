@@ -105,8 +105,7 @@ When you replace input traces at the same path, rerun processing with
 
 Run `./setup_gadi.sh` from the repository root to create an editable
 installation with test and notebook tools. Run `source activate_gadi.sh`
-in each new session. To add the optional ACCESS profiling workspace,
-run `python -m pip install -r requirements-access.txt` separately.
+in each new session.
 
 ## Releasing
 
