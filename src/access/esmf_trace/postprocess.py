@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from .common_vars import INCOMPLETE_MARKER
 from .config import PostRunSettings, PostSummarySettings
 from .utils import output_dir_to_index, output_name_to_index
 
@@ -16,6 +17,9 @@ def _load_timeseries_json(p: Path) -> pd.DataFrame:
     """
     with p.open() as f:
         df = pd.DataFrame(json.load(f))
+
+    if df.empty:
+        raise ValueError(f"Empty timeseries in {p}. Check model_component and reprocess with --force.")
 
     output_name = p.parent.name  # "output000"
     out_idx = output_name_to_index(output_name)
@@ -104,6 +108,8 @@ def _collect_case_jsons(
 
     jsons = []
     for od in outputs:
+        if (od / INCOMPLETE_MARKER).exists():
+            raise ValueError(f"Trace results are incomplete in {od}. Reprocess this output before reading it.")
         jsons.extend(od.glob(f"*{timeseries_suffix}"))
     return jsons
 

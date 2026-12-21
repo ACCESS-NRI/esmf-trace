@@ -85,8 +85,8 @@ def serial_pool(monkeypatch):
 
 @pytest.fixture
 def stub_run(monkeypatch):
-    """Replace the bt2 work with a no-op so only the batch plumbing is exercised."""
-    monkeypatch.setattr(batch_runs, "single_run", lambda ns: (0, "success!"))
+    """Write both expected files without loading bt2."""
+    monkeypatch.setattr(batch_runs, "single_run", _writing_single_run([]))
 
 
 def _writing_single_run(calls):

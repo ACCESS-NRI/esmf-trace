@@ -101,12 +101,12 @@ class RunSettings:
     run_base, run_name, branch, archive: the alternative to exact_path, joined
         as run_base/run_name/branch/archive. `archive` defaults to "archive"
         and is only consulted in this form.
-    pets: PET indices to read, as a range string like "0,13", "0,3-5" or
+    pets: PET indices to read, as an integer, list or range string like "0,13", "0,3-5" or
         "0,24-311:48" (every 48th PET from 24 to 311). None
         reads every stream file found in the traceout dir.
     model_component: component selector(s) to keep in the timeseries; falls
         back to DefaultSettings.model_component when unset.
-    output_index: which outputNNN directories to process, as a range string
+    output_index: which outputNNN directories to process, as an integer, list or range string
         like "0,2-4". None processes all of them.
 
     Either exact_path or all of run_base/run_name/branch must be set; if both
@@ -358,22 +358,40 @@ def _norm_path_or_none(v: str | Path | None) -> Path | None:
     return Path(v).expanduser()
 
 
-def _norm_pets(v: int | str | list[int] | tuple[int, ...] | set[int] | None) -> list[int] | None:
-    """
-    Normalise a pets value to a sorted list of unique ints, or None (all pets).
-
-    Accepts a single integer (numpy integers included), a range string like
-    "0,3-5" (delegated to extract_pets), or any other collection of integers
-    (list, tuple, set, numpy array). e.g. 3 -> [3]; [3, 1, 1] -> [1, 3];
-    "0,3-5" -> [0, 3, 4, 5].
-    """
-    if v is None:
+def _indices(value, key: str) -> list[int] | None:
+    """Parse a YAML selector without treating zero or an invalid type as 'all'."""
+    if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    if isinstance(v, numbers.Integral):
-        return [int(v)]
-    if isinstance(v, str):
-        return extract_pets(v)
-    return sorted({int(pet) for pet in v})
+    try:
+        if isinstance(value, str):
+            parse = extract_pets if key == "pets" else extract_index_list_from_str
+            indices = parse(value)
+        else:
+            items = [value] if isinstance(value, numbers.Integral) else value
+            if isinstance(items, (dict, bytes)):
+                raise ValueError
+            indices = []
+            for item in items:
+                if isinstance(item, bool) or not isinstance(item, (numbers.Integral, str)):
+                    raise ValueError
+                indices.append(int(item))
+        if not indices or min(indices) < 0:
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"Invalid {key} {value!r}. Expected non-negative indices or a range string.") from exc
+    return sorted(set(indices))
+
+
+def _norm_pets(v: int | str | list[int] | tuple[int, ...] | set[int] | None) -> list[int] | None:
+    return _indices(v, "pets")
+
+
+def _run_selector(value, key: str) -> str | None:
+    """Keep existing range strings in worker arguments and saved settings."""
+    indices = _indices(value, key)
+    if indices is None:
+        return None
+    return value if isinstance(value, str) else ",".join(map(str, indices))
 
 
 def parse_post_summary_config(
@@ -437,14 +455,7 @@ def parse_post_summary_config(
         _require_keys(item, ["name"], where=f"runs[{i}]")
         _reject_unknown_keys(item, _field_names(PostRunSettings), f"runs[{i}]")
 
-        oi = item.get("output_index")
-        if isinstance(oi, list):
-            output_index = [int(x) for x in oi]
-        elif isinstance(oi, str):
-            output_index = extract_index_list_from_str(oi)
-        else:
-            output_index = None
-
+        output_index = _indices(item.get("output_index"), "output_index")
         pets_input = selected(item, "pets", defaults.pets)
         pets = _norm_pets(pets_input)
 
@@ -543,9 +554,9 @@ def parse_run_config(
                 run_name=item.get("run_name"),
                 branch=item.get("branch"),
                 archive=item.get("archive", "archive"),
-                pets=item.get("pets"),
+                pets=_run_selector(item.get("pets"), "pets"),
                 model_component=item.get("model_component"),
-                output_index=item.get("output_index"),
+                output_index=_run_selector(item.get("output_index"), "output_index"),
             )
         )
 
