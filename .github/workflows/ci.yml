@@ -3,12 +3,10 @@ on:
     push:
         branches: [ "main" ]
         paths-ignore:
-          - ".github/**"
           - "documentation/**"
     pull_request:
         branches: [ "main" ]
         paths-ignore:
-          - ".github/**"
           - "documentation/**"
     workflow_dispatch:
     workflow_call:
@@ -28,14 +26,18 @@ jobs:
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
 
   pytest:
-    name: Run tests
+    # Keep the existing check name for Python 3.12.
+    name: ${{ matrix.python == '3.12' && 'Run tests' || format('Run tests on Python {0}', matrix.python) }}
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ env.PY_VERSION_BUILD }}
+          python-version: ${{ matrix.python }}
           cache: 'pip' # caching pip dependencies
 
       - run: python3 -m pip install -e ".[test]"
