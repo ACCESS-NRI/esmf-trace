@@ -11,7 +11,7 @@ import psutil
 from .common_vars import INCOMPLETE_MARKER
 from .config import ConfigError, DefaultSettings, RunSettings
 from .run import run as single_run
-from .utils import extract_index_list_from_str, output_name_to_index, stream_file_archive_path
+from .utils import extract_index_list_from_str, output_lock, output_name_to_index, stream_file_archive_path
 
 # Recording the settings a job's outputs were produced with written
 # next to them on success.
@@ -174,23 +174,25 @@ def _skip_decision(post_dir: Path, base_prefix: str, fingerprint: dict, force: b
 
     An empty message means there is nothing worth printing.
     """
-    if (post_dir / INCOMPLETE_MARKER).exists():
-        return False, "-- previous update incomplete, reprocessing"
-    if force or not _expected_outputs_exist(post_dir, base_prefix):
-        # No outputs or --force, so reprocess regardless of settings.
+    if force or not post_dir.is_dir():
         return False, ""
+    with output_lock(post_dir):
+        if (post_dir / INCOMPLETE_MARKER).exists():
+            return False, "-- previous update incomplete, reprocessing"
+        if not _expected_outputs_exist(post_dir, base_prefix):
+            return False, ""
 
-    recorded = _read_recorded_settings(post_dir, base_prefix)
-    if recorded is None:
-        # No record, so the outputs are reused on sight.
-        # This is the old behaviour, so we don't warn about it.
-        return True, "-- skip postprocessing, expected outputs already exist (settings not recorded)"
-    if recorded == fingerprint:
-        # Settings match, so the outputs are reused
-        return True, "-- skip postprocessing, expected outputs already exist and settings are unchanged"
+        recorded = _read_recorded_settings(post_dir, base_prefix)
+        if recorded is None:
+            # No record, so the outputs are reused on sight.
+            # This is the old behaviour, so we don't warn about it.
+            return True, "-- skip postprocessing, expected outputs already exist (settings not recorded)"
+        if recorded == fingerprint:
+            # Settings match, so the outputs are reused
+            return True, "-- skip postprocessing, expected outputs already exist and settings are unchanged"
 
-    changed = ", ".join(_changed_settings(recorded, fingerprint))
-    return False, f"-- settings changed since these outputs were written ({changed}), reprocessing"
+        changed = ", ".join(_changed_settings(recorded, fingerprint))
+        return False, f"-- settings changed since these outputs were written ({changed}), reprocessing"
 
 
 def _gather_outputs(archive_dir: Path, output_index: str | None) -> list[Path]:
@@ -249,14 +251,15 @@ def run_one_job(job: _Job) -> tuple[int, str]:
 
             # An interruption between renames must invalidate even a matching
             # settings record. A missing record alone denotes legacy outputs.
-            marker = job.post_dir / INCOMPLETE_MARKER
-            marker.touch()
-            for path in files:
-                target = job.post_dir / path.name
-                if target.exists():
-                    path.chmod(target.stat().st_mode & 0o777)
-                path.replace(target)
-            marker.unlink()
+            with output_lock(job.post_dir, exclusive=True):
+                marker = job.post_dir / INCOMPLETE_MARKER
+                marker.touch()
+                for path in files:
+                    target = job.post_dir / path.name
+                    if target.exists():
+                        path.chmod(target.stat().st_mode & 0o777)
+                    path.replace(target)
+                marker.unlink()
             return status, message
     except Exception as e:
         return (1, f"Failed: {e}")

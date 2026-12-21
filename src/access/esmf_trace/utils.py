@@ -1,5 +1,23 @@
+import fcntl
+import os
 import tarfile
+from contextlib import contextmanager
 from pathlib import Path
+
+
+@contextmanager
+def output_lock(directory: Path, *, exclusive: bool = False):
+    """Lock the stable output directory across processes, including read-only consumers.
+
+    Results are replaced and the recovery marker is removed on success, so
+    neither is a stable lock target. Closing the descriptor releases the lock.
+    """
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
 
 
 def output_name_to_index(p: str | Path) -> int | None:

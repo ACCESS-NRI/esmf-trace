@@ -5,7 +5,12 @@ import pandas as pd
 
 from .common_vars import INCOMPLETE_MARKER
 from .config import PostRunSettings, PostSummarySettings
-from .utils import output_dir_to_index, output_name_to_index
+from .utils import output_dir_to_index, output_lock, output_name_to_index
+
+
+def _check_complete(directory: Path) -> None:
+    if (directory / INCOMPLETE_MARKER).exists():
+        raise ValueError(f"Trace results are incomplete in {directory}. Reprocess this output before reading it.")
 
 
 def _load_timeseries_json(p: Path) -> pd.DataFrame:
@@ -15,8 +20,13 @@ def _load_timeseries_json(p: Path) -> pd.DataFrame:
     Layout:
       <post_base_path>/<case_name>/outputNNN/<base_prefix>_timeseries.json
     """
-    with p.open() as f:
-        df = pd.DataFrame(json.load(f))
+    # A publication can start after discovery. Open the file under the
+    # same lock as the marker check. A later rename preserves this open file.
+    with output_lock(p.parent):
+        _check_complete(p.parent)
+        stream = p.open()
+    with stream:
+        df = pd.DataFrame(json.load(stream))
 
     if df.empty:
         raise ValueError(f"Empty timeseries in {p}. Check model_component and reprocess with --force.")
@@ -108,9 +118,9 @@ def _collect_case_jsons(
 
     jsons = []
     for od in outputs:
-        if (od / INCOMPLETE_MARKER).exists():
-            raise ValueError(f"Trace results are incomplete in {od}. Reprocess this output before reading it.")
-        jsons.extend(od.glob(f"*{timeseries_suffix}"))
+        with output_lock(od):
+            _check_complete(od)
+            jsons.extend(od.glob(f"*{timeseries_suffix}"))
     return jsons
 
 
