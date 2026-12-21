@@ -113,8 +113,7 @@ in each new session.
    changes into `main` after CI passes.
 2. Verify the release commit and confirm that the repository has access
    to `PYPI_TOKEN`, `ANACONDA_TOKEN` and `ANACONDA_USERNAME`.
-3. When authorised, create and push a signed numeric `MAJOR.MINOR.PATCH`
-   tag on that commit, for example `0.1.0`. Pushing it starts publication.
+3. When authorised, create and push a signed `vMAJOR.MINOR.PATCH` tag on that commit. For example, `v0.1.0` publishes package version `0.1.0`. Reserve `v*` tags for releases because the shared workflow can delete a tag if validation or publication fails.
 4. Once CI passes, the shared ACCESS-NRI workflow checks the tag,
    publishes to Conda and PyPI and creates a GitHub Release with the
    distributions and recipe.
