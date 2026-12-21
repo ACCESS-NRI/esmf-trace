@@ -1,6 +1,7 @@
 from typing import Literal
 
 seconds_to_nanoseconds = 1e9
+INCOMPLETE_MARKER = ".esmf_trace_incomplete"
 
 # For now, two config kinds: "run" and "post-summary" are included.
 # This might be extended if we want to support more config kinds.

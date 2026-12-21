@@ -2,13 +2,16 @@ import argparse
 import json
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import psutil
 
+from .common_vars import INCOMPLETE_MARKER
 from .config import ConfigError, DefaultSettings, RunSettings
 from .run import run as single_run
-from .utils import extract_index_list_from_str, output_name_to_index, stream_file_archive_path
+from .utils import extract_index_list_from_str, output_lock, output_name_to_index, stream_file_archive_path
 
 # Recording the settings a job's outputs were produced with written
 # next to them on success.
@@ -114,11 +117,14 @@ def _output_fingerprint(job_kwargs: dict) -> dict:
     added to RunSettings.to_job_kwargs() later is covered by default. That errs
     towards reprocessing when in doubt, which is the safe direction.
     """
-    return {
-        key: str(value) if isinstance(value, Path) else value
-        for key, value in job_kwargs.items()
-        if key not in _FINGERPRINT_EXCLUDED
-    }
+
+    def serializable(value):
+        # Unquoted ISO YAML dates and timestamps are date/datetime objects.
+        if isinstance(value, date):
+            return value.isoformat()
+        return str(value) if isinstance(value, Path) else value
+
+    return {key: serializable(value) for key, value in job_kwargs.items() if key not in _FINGERPRINT_EXCLUDED}
 
 
 def _settings_record_path(post_dir: Path, base_prefix: str) -> Path:
@@ -168,21 +174,25 @@ def _skip_decision(post_dir: Path, base_prefix: str, fingerprint: dict, force: b
 
     An empty message means there is nothing worth printing.
     """
-    if force or not _expected_outputs_exist(post_dir, base_prefix):
-        # No outputs or --force, so reprocess regardless of settings.
+    if force or not post_dir.is_dir():
         return False, ""
+    with output_lock(post_dir):
+        if (post_dir / INCOMPLETE_MARKER).exists():
+            return False, "-- previous update incomplete, reprocessing"
+        if not _expected_outputs_exist(post_dir, base_prefix):
+            return False, ""
 
-    recorded = _read_recorded_settings(post_dir, base_prefix)
-    if recorded is None:
-        # No record, so the outputs are reused on sight.
-        # This is the old behaviour, so we don't warn about it.
-        return True, "-- skip postprocessing, expected outputs already exist (settings not recorded)"
-    if recorded == fingerprint:
-        # Settings match, so the outputs are reused
-        return True, "-- skip postprocessing, expected outputs already exist and settings are unchanged"
+        recorded = _read_recorded_settings(post_dir, base_prefix)
+        if recorded is None:
+            # No record, so the outputs are reused on sight.
+            # This is the old behaviour, so we don't warn about it.
+            return True, "-- skip postprocessing, expected outputs already exist (settings not recorded)"
+        if recorded == fingerprint:
+            # Settings match, so the outputs are reused
+            return True, "-- skip postprocessing, expected outputs already exist and settings are unchanged"
 
-    changed = ", ".join(_changed_settings(recorded, fingerprint))
-    return False, f"-- settings changed since these outputs were written ({changed}), reprocessing"
+        changed = ", ".join(_changed_settings(recorded, fingerprint))
+        return False, f"-- settings changed since these outputs were written ({changed}), reprocessing"
 
 
 def _gather_outputs(archive_dir: Path, output_index: str | None) -> list[Path]:
@@ -218,9 +228,39 @@ def _build_namespace(job_kwargs: dict) -> argparse.Namespace:
     return argparse.Namespace(**job_kwargs)
 
 
-def run_one_job(ns: argparse.Namespace) -> tuple[int, str]:
+def run_one_job(job: _Job) -> tuple[int, str]:
+    """Stage all three files on the destination filesystem before replacing any of them."""
     try:
-        return single_run(ns)
+        with TemporaryDirectory(dir=job.post_dir, prefix=".esmf_trace_") as tmp:
+            stage = Path(tmp)
+            ns = argparse.Namespace(**{**vars(job.ns), "post_dir": stage})
+            status, message = single_run(ns)
+            if status:
+                return status, message
+
+            prefix = ns.base_prefix
+            _write_recorded_settings(stage, prefix, job.fingerprint)
+            files = [
+                stage / f"{prefix}_timeseries.json",
+                stage / f"{prefix}_flamegraph.html",
+                _settings_record_path(stage, prefix),
+            ]
+            for path in files:
+                if not path.stat().st_size:
+                    raise ValueError(f"Empty staged file {path.name}")
+
+            # An interruption between renames must invalidate even a matching
+            # settings record. A missing record alone denotes legacy outputs.
+            with output_lock(job.post_dir, exclusive=True):
+                marker = job.post_dir / INCOMPLETE_MARKER
+                marker.touch()
+                for path in files:
+                    target = job.post_dir / path.name
+                    if target.exists():
+                        path.chmod(target.stat().st_mode & 0o777)
+                    path.replace(target)
+                marker.unlink()
+            return status, message
     except Exception as e:
         return (1, f"Failed: {e}")
 
@@ -257,6 +297,7 @@ def run_batch_jobs(defaults: DefaultSettings, runs: list[RunSettings]) -> BatchR
     print(f"-- Using up to {max_workers} parallel workers")
 
     jobs = []
+    destinations = set()
     for run in runs:
         exact_path = run._resolve_exact_paths()
         if not exact_path:
@@ -266,6 +307,8 @@ def run_batch_jobs(defaults: DefaultSettings, runs: list[RunSettings]) -> BatchR
             )
 
         base_prefix = run.base_prefix
+        if not isinstance(base_prefix, str) or not base_prefix.strip() or Path(base_prefix).name != base_prefix:
+            raise ConfigError("base_prefix must be a non-empty filename without directory components")
         post_base_path = run._effective_post_base_path(defaults)
         post_base_path.mkdir(parents=True, exist_ok=True)
 
@@ -282,6 +325,9 @@ def run_batch_jobs(defaults: DefaultSettings, runs: list[RunSettings]) -> BatchR
 
             post_dir = post_base_path / f"postprocessing_{base_prefix}" / outdir.name
 
+            if post_dir in destinations:
+                raise ConfigError(f"Multiple runs write to {post_dir}. Choose distinct base_prefix values.")
+            destinations.add(post_dir)
             label = _display_path(post_dir, post_base_path)
 
             job_kwargs = run.to_job_kwargs(defaults=defaults, traceout_path=traceout_path, post_dir=post_dir)
@@ -311,7 +357,7 @@ def run_batch_jobs(defaults: DefaultSettings, runs: list[RunSettings]) -> BatchR
     failures: list[JobFailure] = []
 
     with ProcessPoolExecutor(max_workers=max_workers) as exe:
-        tmp_jobs = {exe.submit(run_one_job, job.ns): job for job in jobs}
+        tmp_jobs = {exe.submit(run_one_job, job): job for job in jobs}
         for tmp in as_completed(tmp_jobs):
             job = tmp_jobs[tmp]
             try:
@@ -322,12 +368,6 @@ def run_batch_jobs(defaults: DefaultSettings, runs: list[RunSettings]) -> BatchR
             else:
                 if ret == 0:
                     n_ok += 1
-                    # Only a job that actually wrote its outputs may claim the
-                    # settings that produced them.
-                    try:
-                        _write_recorded_settings(job.post_dir, job.ns.base_prefix, job.fingerprint)
-                    except OSError as e:
-                        print(f"[{job.label}] warning: could not record run settings: {e}")
                 else:
                     failures.append(JobFailure(job.label, msg))
                 print(f"[{job.label}] {msg}")

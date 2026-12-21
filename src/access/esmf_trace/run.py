@@ -47,6 +47,9 @@ def run(ns: argparse.Namespace) -> tuple[int, str]:
         pets=pet_list,
     )
 
+    if ts.empty:
+        raise ValueError(f"No events matched model_component={model_component!r} for PETs in {traceout_path}")
+
     # save json timeseries
     json_path = post_dir / f"{ns.base_prefix}_timeseries.json"
     json_path.write_text(ts.to_json(orient="records", indent=2))

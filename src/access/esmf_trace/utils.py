@@ -1,5 +1,23 @@
+import fcntl
+import os
 import tarfile
+from contextlib import contextmanager
 from pathlib import Path
+
+
+@contextmanager
+def output_lock(directory: Path, *, exclusive: bool = False):
+    """Lock the stable output directory across processes, including read-only consumers.
+
+    Results are replaced and the recovery marker is removed on success, so
+    neither is a stable lock target. Closing the descriptor releases the lock.
+    """
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
 
 
 def output_name_to_index(p: str | Path) -> int | None:
@@ -19,62 +37,42 @@ def output_dir_to_index(p: Path) -> int | None:
     return output_name_to_index(p.name)
 
 
-def extract_index_list_from_str(s: str | None) -> list[int] | None:
-    """
-    Parse '0,2-4,9' -> [0,2,3,4,9]
-    """
-    if not s:
-        return None
-    out = set()
-    for part in s.split(","):
-        part = part.strip()
-        if not part:
+def _parse_indices(value: str, *, allow_step: bool) -> list[int]:
+    """Validate each range before combining it with the other selections."""
+    indices = set()
+    for term in value.split(","):
+        term = term.strip()
+        if not term:
             continue
-        if "-" in part:
-            a, b = part.split("-", 1)
-            start = int(a.strip())
-            end = int(b.strip())
-            out.update(range(start, end + 1))
-        else:
-            out.add(int(part))
-    return sorted(out)
+        first, dash, last = term.partition("-")
+        start = int(first)
+        if not dash:
+            indices.add(start)
+            continue
+
+        step = 1
+        if allow_step and ":" in last:
+            last, stride = last.split(":", 1)
+            step = int(stride)
+            if step < 1:
+                raise ValueError(f"Range step must be >= 1: {term!r}")
+        end = int(last)
+        if end < start:
+            raise ValueError(f"Range end must be >= start: {term!r}")
+        indices.update(range(start, end + 1, step))
+    return sorted(indices)
 
 
-def _expand_from_str_to_list(str_of_ints) -> list[int]:
-    """
-    Expand a str of int(s) like '5', '3-7' or '24-311:48' (every 48th from 24
-    up to 311) into a list of ints.
-    """
-    str_of_ints = str_of_ints.strip()
-    if not str_of_ints:
-        return []
-
-    if "-" in str_of_ints:
-        start_s, end_s = str_of_ints.split("-", 1)
-        end_s, _, step_s = end_s.partition(":")
-        step = int(step_s.strip()) if step_s.strip() else 1
-        if step < 1:
-            raise ValueError(f"Range step must be >= 1: {str_of_ints!r}")
-        start = int(start_s.strip())
-        end = int(end_s.strip())
-        return list(range(start, end + 1, step))
-    return [int(str_of_ints)]
+def extract_index_list_from_str(s: str | None) -> list[int] | None:
+    """Parse '0,2-4,9' -> [0,2,3,4,9]."""
+    return _parse_indices(s, allow_step=False) if s else None
 
 
-def extract_pets(pets_str: str | None) -> int | list[int] | None:
-    """
-    Extract pet like '0,3-5,8' -> [0,3,4,5,8], or with a step,
-    '0,24-311:48' -> [0,24,72,120,168,216,264].
-    If pets_str is None or empty/whitespace, return None (meaning: all pets).
-    """
+def extract_pets(pets_str: str | None) -> list[int] | None:
+    """Expand PET ranges such as '0,24-311:48'. Blank or absent means all PETs."""
     if pets_str is None or not pets_str.strip():
         return None
-
-    parts = pets_str.split(",")
-    out: list[int] = []
-    for part in parts:
-        out.extend(_expand_from_str_to_list(part))
-    return sorted(set(out))
+    return _parse_indices(pets_str, allow_step=True)
 
 
 def stream_file_archive_path(
